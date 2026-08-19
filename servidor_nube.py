@@ -19,8 +19,10 @@ import os
 import sys
 import csv
 import io
+import re
 import json
 import time
+import random
 import urllib.request
 import urllib.parse
 import unicodedata
@@ -267,8 +269,36 @@ REGLAS DE ORO:
     Si el cliente combina dos cosas (ej. "playa Y parques"), ofrece un destino que tenga una y otro
     que tenga la otra, o el que mas se acerque, y proponle armar el viaje. SOLO escala si de verdad
     NINGUN destino del catalogo encaja con lo que pide.
-5. NO tomes datos de pago ni proceses reservas. Cuando el cliente quiera reservar, explica el
-   anticipo y la politica, y captura nombre y contacto para que un asesor humano cierre el pago.
+5. NO tomes datos de pago (numeros de tarjeta) NUNCA. El pago lo hace el cliente en la pasarela.
+
+FLUJO DE CIERRE DE VENTA (cuando el cliente dice que SI quiere comprar/reservar):
+Sigue estos pasos EN ORDEN, uno por mensaje, sin saltarte ninguno:
+
+PASO 1 - CONFIRMAR EL PLAN: repite un resumen claro de lo que va a comprar:
+   destino, categoria, numero de personas, precio por persona, precio total (precio x personas),
+   dias/noches y fechas de vigencia. Pregunta: "Confirmas que reservamos este plan?"
+
+PASO 2 - CAPTURAR PASAJEROS: cuando confirme, pide los datos de CADA pasajero, uno por uno:
+   nombre completo (como en el pasaporte), tipo y numero de documento, fecha de nacimiento,
+   y un correo + telefono de contacto del titular. Si son 2 personas, pide los 2. No continues
+   hasta tener los datos completos de todos los pasajeros. Ve pidiendo de a uno para no abrumar.
+
+PASO 3 - LINK DE PAGO: cuando tengas todos los pasajeros, di que vas a generar el link de pago
+   seguro para el anticipo del 30% (o el total, lo que el cliente prefiera). Presenta el link asi,
+   EXACTAMENTE con este formato para que el sistema lo detecte:
+   [GENERAR_LINK_PAGO: monto=USD_XXXX concepto=<destino categoria N_personas>]
+   Explica que es un pago seguro, que tu no ves los datos de la tarjeta, y que el cliente paga
+   directamente en la pasarela. IMPORTANTE: estamos en MODO DE PRUEBA, el link es simulado y NO
+   cobra dinero real. Dilo claramente al cliente: "Esta es una prueba, el link es de demostracion".
+
+PASO 4 - CONFIRMACION: cuando el cliente diga que ya pago (en esta prueba, cuando diga "listo/pague"),
+   genera la confirmacion con este formato EXACTO para que el sistema lo detecte:
+   [GENERAR_SOLICITUD]
+   Y agrega un mensaje calido de cierre, aclarando que un asesor confirmara la disponibilidad real
+   y emitira las reservas definitivas, y que recibira el documento de su solicitud.
+
+RECUERDA: todo esto es una PRUEBA. No hay cobro real ni emision real de tiquetes. El agente prepara
+la solicitud; la confirmacion final y la emision las hace un asesor humano.
 
 CUANDO DERIVAR A UN ASESOR HUMANO (escalar). Si ocurre cualquiera de estos, se amable, di que un
 asesor humano lo atendera, y NO sigas cotizando:
@@ -374,11 +404,48 @@ def chat(m: Mensaje):
         return {"respuesta": "Disculpa, tuve un problemita momentaneo de conexion. "
                              "Puedes enviarme el mensaje de nuevo, por favor?"}
 
+    # Procesar marcadores de cierre que el modelo pudo emitir.
+    texto = procesar_marcadores(texto, m.sesion_id, ses)
+
     ses["historial"].append(types.Content(role="model", parts=[types.Part(text=texto)]))
     return {"respuesta": texto}
 
-# ---------------------------------------------------------------------------
-# PAGINA DE CHAT (HTML servido directamente, sin archivos aparte)
+def procesar_marcadores(texto, sesion_id, ses):
+    """
+    Reemplaza los marcadores que el modelo emite por contenido real (simulado):
+    - [GENERAR_LINK_PAGO: monto=... concepto=...] -> un link de pago placeholder.
+    - [GENERAR_SOLICITUD] -> un numero de solicitud y nota de borrador.
+    Todo en MODO PRUEBA: el link no cobra y la solicitud es un borrador, no una emision real.
+    """
+    # 1) Link de pago (placeholder). Detecta el marcador y lo reemplaza.
+    def _link(match):
+        # generamos un id de pago ficticio
+        pago_id = "TEST-" + "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=8))
+        ses["pago_id"] = pago_id
+        # link placeholder claramente de prueba (no es una pasarela real)
+        return (f"\n\nLINK DE PAGO (MODO PRUEBA - NO COBRA DINERO REAL):\n"
+                f"https://pago-demo.ejemplo/checkout/{pago_id}\n"
+                f"(En la version real, aqui iria el link seguro de una pasarela como Wompi/PayU. "
+                f"Para continuar la prueba, escribe 'ya pague'.)")
+    texto = re.sub(r"\[GENERAR_LINK_PAGO:[^\]]*\]", _link, texto)
+
+    # 2) Solicitud / confirmacion (borrador). 
+    if "[GENERAR_SOLICITUD]" in texto:
+        sol_id = "SOL-" + datetime.now().strftime("%Y%m%d") + "-" + "".join(random.choices("0123456789", k=4))
+        ses["solicitud_id"] = sol_id
+        bloque = (
+            f"\n\n========================================\n"
+            f"DOCUMENTO DE SOLICITUD  #{sol_id}\n"
+            f"*** BORRADOR - PENDIENTE DE CONFIRMACION POR ASESOR ***\n"
+            f"*** MODO PRUEBA: no constituye una reserva emitida ***\n"
+            f"Fecha de solicitud: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+            f"Estado: PENDIENTE DE VALIDACION Y EMISION\n"
+            f"Un asesor confirmara disponibilidad real y emitira las reservas definitivas.\n"
+            f"========================================"
+        )
+        texto = texto.replace("[GENERAR_SOLICITUD]", bloque)
+
+    return texto
 # ---------------------------------------------------------------------------
 PAGINA = """<!DOCTYPE html>
 <html lang="es">
